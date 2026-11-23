@@ -68,3 +68,15 @@ local.properties
 # Don't ignore important gradle files
 !gradlew
 !gradlew.bat
+
+# MinGit portable
+/mingit/
+/mingit.zip
+
+# Push/setup temp files
+/push_*.txt
+/ssh_*.txt
+/verify_*.txt
+/github_check.txt
+/install_git*.*
+/check_repo*.*
