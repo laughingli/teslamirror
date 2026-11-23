@@ -1,0 +1,9 @@
+{
+  "kid": "https://acme-v02.api.letsencrypt.org/acme/acct/3974245762",
+  "order_url": "https://acme-v02.api.letsencrypt.org/acme/order/3974245762/579936332412",
+  "authz_url": "https://acme-v02.api.letsencrypt.org/acme/authz/3974245762/815440681142",
+  "challenge_url": "https://acme-v02.api.letsencrypt.org/acme/chall/3974245762/815440681142/EH4zOg",
+  "token": "xJurgHFEmQHOsCPr-Ag5_ax_1_PaXfHRCYa0m8Asx0E",
+  "txt_value": "3OBeSyCFqKS0DVuww0A1nTkValOzPH7dsQNoJGAPw9c",
+  "thumbprint": "UYsnxk4LC9Pc6wLuyR8412kd9PtuFaNRndLSJJXhd-4"
+}
