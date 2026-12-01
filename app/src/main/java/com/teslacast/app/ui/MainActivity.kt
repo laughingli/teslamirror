@@ -68,12 +68,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setCastUrlAndHint(url: String, isVpn: Boolean) {
-        binding.tvCastUrl.text = url
-        binding.tvStatusHint.text = when {
-            isIpUrl(url) -> "热点直连模式，在车机/电脑浏览器输入上方HTTPS地址访问（自签名证书，请点击\"高级\"→\"继续访问\"）"
-            isVpn -> "DNS已更新，车机/电脑连接手机热点后用浏览器访问上方HTTPS地址（Let's Encrypt安全证书，无警告）"
-            else -> "隧道已就绪，在车机浏览器输入上方地址开始投屏（H.264低延迟）"
-        }
+        binding.tvCastUrl.text = NetworkUtil.CAR_ACCESS_URL
+        binding.tvStatusHint.text = "车机/电脑连接手机热点后，用浏览器访问上方地址开始投屏"
     }
 
     private val mediaProjectionLauncher = registerForActivityResult(
@@ -347,18 +343,7 @@ class MainActivity : AppCompatActivity() {
     private fun checkRunningStatus() {
         if (WebServerService.isRunning()) {
             updateStatus(CastStatus.CASTING)
-            if (useVpnMode) {
-                val savedUrl = currentTunnelUrl
-                if (savedUrl != null) {
-                    setCastUrlAndHint(savedUrl, true)
-                } else {
-                    val vpnUrl = NetworkUtil.getVpnHttpsUrl()
-                    currentTunnelUrl = vpnUrl
-                    setCastUrlAndHint(vpnUrl, true)
-                }
-            } else {
-                binding.tvCastUrl.text = currentTunnelUrl ?: "等待隧道建立..."
-            }
+            binding.tvCastUrl.text = NetworkUtil.CAR_ACCESS_URL
         }
     }
 
@@ -553,26 +538,8 @@ class MainActivity : AppCompatActivity() {
         currentTunnelUrl = null
         updateStatus(CastStatus.CASTING)
 
-        if (useVpnMode) {
-            val localIp = NetworkUtil.getBestHotspotGatewayIp()
-            val domainUrl = NetworkUtil.getDomainHttpsUrl()
-            val hotspotOn = NetworkUtil.isHotspotActive(this)
-            if (hotspotOn && localIp != NetworkUtil.HOTSPOT_DEFAULT_IP) {
-                val localUrl = NetworkUtil.getLocalIpUrl()
-                binding.tvCastUrl.text = localUrl
-                binding.tvStatusHint.text = "热点模式已启动，在车机/电脑浏览器输入上方IP地址访问（自签名证书，请点击\"高级\"→\"继续访问\"）。域名：$domainUrl"
-            } else {
-                binding.tvCastUrl.text = domainUrl
-                binding.tvStatusHint.text = if (hotspotOn) {
-                    "DNS域名模式已启动，正在更新DNS...车机/电脑连接手机热点后用浏览器访问上方HTTPS地址"
-                } else {
-                    "⚠ 请先开启手机热点，让车机/电脑连接热点后再访问上方HTTPS地址（DNS会在热点开启后自动更新）"
-                }
-            }
-        } else {
-            binding.tvCastUrl.text = "局域网直连模式已启动"
-            binding.tvStatusHint.text = "H.264编码中，车机/电脑连接同一网络后访问上方地址"
-        }
+        binding.tvCastUrl.text = NetworkUtil.CAR_ACCESS_URL
+        binding.tvStatusHint.text = "车机/电脑连接手机热点后，用浏览器访问上方地址开始投屏"
     }
 
     private fun stopCast() {

@@ -31,6 +31,7 @@ object NetworkUtil {
     const val HOTSPOT_DEFAULT_IP = "192.168.43.1"
     const val DOMAIN = "laughinglee.duckdns.org"
     const val DUCKDNS_TOKEN = "ac105122-4600-460b-a633-15a58a970c5f"
+    const val CAR_ACCESS_URL = "https://laughinglee.duckdns.org:8443/"
 
     fun getCarAccessUrl(): String {
         val portStr = if (SERVER_PORT == 80) "" else ":$SERVER_PORT"
