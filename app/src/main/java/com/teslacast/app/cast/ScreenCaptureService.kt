@@ -569,9 +569,9 @@ class ScreenCaptureService : Service() {
             targetLong = (targetShort * presetRatio).toInt()
             targetFps = raw.fps.coerceIn(15, if (isLowEnd) 30 else 60)
             when {
-                rawShort <= 480 -> { targetBpp = 0.12f; targetMaxBitrate = 4_000_000 }
-                rawShort <= 720 -> { targetBpp = 0.15f; targetMaxBitrate = if (isLowEnd) 5_000_000 else 8_000_000 }
-                else -> { targetBpp = if (isLowEnd) 0.12f else 0.18f; targetMaxBitrate = if (isLowEnd) 8_000_000 else 16_000_000 }
+                rawShort <= 480 -> { targetBpp = 0.10f; targetMaxBitrate = 3_000_000 }
+                rawShort <= 720 -> { targetBpp = 0.14f; targetMaxBitrate = if (isLowEnd) 4_000_000 else 6_000_000 }
+                else -> { targetBpp = if (isLowEnd) 0.12f else 0.16f; targetMaxBitrate = if (isLowEnd) 6_000_000 else 12_000_000 }
             }
         } else {
             targetShort = shortSide
@@ -582,7 +582,7 @@ class ScreenCaptureService : Service() {
                         targetShort = 480
                         targetLong = (480 * longSide.toFloat() / shortSide.toFloat()).toInt()
                     }
-                    targetFps = 30; targetBpp = 0.12f; targetMaxBitrate = 5_000_000
+                    targetFps = 30; targetBpp = 0.10f; targetMaxBitrate = 4_000_000
                 }
                 isHighEnd -> {
                     if (shortSide > 1080) {
@@ -590,11 +590,11 @@ class ScreenCaptureService : Service() {
                         targetLong = (1080 * longSide.toFloat() / shortSide.toFloat()).toInt()
                     }
                     targetFps = minOf(devFps, 60)
-                    targetBpp = 0.18f
+                    targetBpp = 0.16f
                     targetMaxBitrate = when {
-                        targetShort * targetLong <= 1280 * 720 -> 12_000_000
-                        targetShort * targetLong <= 1920 * 1080 -> 16_000_000
-                        else -> 20_000_000
+                        targetShort * targetLong <= 1280 * 720 -> 6_000_000
+                        targetShort * targetLong <= 1920 * 1080 -> 8_000_000
+                        else -> 12_000_000
                     }
                 }
                 else -> {
@@ -602,7 +602,7 @@ class ScreenCaptureService : Service() {
                         targetShort = 720
                         targetLong = (720 * longSide.toFloat() / shortSide.toFloat()).toInt()
                     }
-                    targetFps = minOf(devFps, 60); targetBpp = 0.15f; targetMaxBitrate = 12_000_000
+                    targetFps = minOf(devFps, 60); targetBpp = 0.14f; targetMaxBitrate = 8_000_000
                 }
             }
         }

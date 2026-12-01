@@ -50,6 +50,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 
@@ -67,6 +68,7 @@ class WebServerService : Service() {
         const val EXTRA_CONFIG = "cast_config"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
+        private const val CLIENT_VERSION = "1.34.2"
 
         private const val NOTIFICATION_ID = 1002
         private const val PERMISSION_REQUEST_RC = 1001
@@ -103,6 +105,8 @@ class WebServerService : Service() {
     private var healthCheckThread: Thread? = null
     @Volatile private var healthCheckRunning = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var displayListener: DisplayManager.DisplayListener? = null
+    @Volatile private var lastLandscapeOrientation: Boolean? = null
 
     private fun isRcActive(): Boolean {
         return config.enableRemoteControl && RemoteControlAccessibilityService.isServiceEnabled()
@@ -123,6 +127,56 @@ class WebServerService : Service() {
         for (c in clients.toList()) {
             if (c.clientOpen) c.sendSafe(buildReadyMsgFor(c.streamId))
         }
+    }
+
+    private fun isLandscapeOrientation(): Boolean {
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val r = wm.defaultDisplay.rotation
+            r == Surface.ROTATION_90 || r == Surface.ROTATION_270
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun orientationMsg(): String =
+        """{"type":"orientation","landscape":${isLandscapeOrientation()}}"""
+
+    private fun startOrientationMonitor() {
+        if (displayListener != null) return
+        try {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            lastLandscapeOrientation = isLandscapeOrientation()
+            val listener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) {}
+                override fun onDisplayRemoved(displayId: Int) {}
+                override fun onDisplayChanged(displayId: Int) {
+                    val ls = isLandscapeOrientation()
+                    if (lastLandscapeOrientation != ls) {
+                        lastLandscapeOrientation = ls
+                        FileLog.i(TAG, "Orientation changed landscape=$ls clients=${clients.size}")
+                        mainHandler.post {
+                            broadcastToClients(orientationMsg())
+                            try { ScreenCaptureService.requestSyncFrame() } catch (_: Exception) {}
+                        }
+                    }
+                }
+            }
+            dm.registerDisplayListener(listener, mainHandler)
+            displayListener = listener
+            FileLog.i(TAG, "Orientation monitor started landscape=$lastLandscapeOrientation")
+        } catch (e: Exception) {
+            FileLog.w(TAG, "startOrientationMonitor failed: ${e.message}")
+        }
+    }
+
+    private fun stopOrientationMonitor() {
+        val l = displayListener ?: return
+        try {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            dm.unregisterDisplayListener(l)
+        } catch (_: Exception) {}
+        displayListener = null
     }
 
     fun onRemoteControlServiceChanged(connected: Boolean) {
@@ -315,9 +369,9 @@ class WebServerService : Service() {
             targetLong = (targetShort * presetRatio).toInt()
             targetFps = raw.fps.coerceIn(15, if (isLowEnd) 30 else 60)
             when {
-                presetShortEdge <= 480 -> { targetBpp = 0.12f; targetMaxBitrate = 4_000_000 }
-                presetShortEdge <= 720 -> { targetBpp = 0.15f; targetMaxBitrate = if (isLowEnd) 5_000_000 else 8_000_000 }
-                else -> { targetBpp = if (isLowEnd) 0.12f else 0.18f; targetMaxBitrate = if (isLowEnd) 8_000_000 else 16_000_000 }
+                presetShortEdge <= 480 -> { targetBpp = 0.10f; targetMaxBitrate = 3_000_000 }
+                presetShortEdge <= 720 -> { targetBpp = 0.14f; targetMaxBitrate = if (isLowEnd) 4_000_000 else 6_000_000 }
+                else -> { targetBpp = if (isLowEnd) 0.12f else 0.16f; targetMaxBitrate = if (isLowEnd) 6_000_000 else 12_000_000 }
             }
         } else {
             targetShort = shortSide
@@ -328,7 +382,7 @@ class WebServerService : Service() {
                         targetShort = 480
                         targetLong = (480 * longSide.toFloat() / shortSide.toFloat()).toInt()
                     }
-                    targetFps = 30; targetBpp = 0.12f; targetMaxBitrate = 5_000_000
+                    targetFps = 30; targetBpp = 0.10f; targetMaxBitrate = 4_000_000
                 }
                 isHighEnd -> {
                     if (shortSide > 1080) {
@@ -336,11 +390,11 @@ class WebServerService : Service() {
                         targetLong = (1080 * longSide.toFloat() / shortSide.toFloat()).toInt()
                     }
                     targetFps = minOf(devFps, 60)
-                    targetBpp = 0.18f
+                    targetBpp = 0.16f
                     targetMaxBitrate = when {
-                        targetShort * targetLong <= 1280 * 720 -> 12_000_000
-                        targetShort * targetLong <= 1920 * 1080 -> 16_000_000
-                        else -> 20_000_000
+                        targetShort * targetLong <= 1280 * 720 -> 6_000_000
+                        targetShort * targetLong <= 1920 * 1080 -> 8_000_000
+                        else -> 12_000_000
                     }
                 }
                 else -> {
@@ -348,7 +402,7 @@ class WebServerService : Service() {
                         targetShort = 720
                         targetLong = (720 * longSide.toFloat() / shortSide.toFloat()).toInt()
                     }
-                    targetFps = minOf(devFps, 60); targetBpp = 0.15f; targetMaxBitrate = 12_000_000
+                    targetFps = minOf(devFps, 60); targetBpp = 0.14f; targetMaxBitrate = 8_000_000
                 }
             }
         }
@@ -534,6 +588,7 @@ class WebServerService : Service() {
         startSendLoop()
         startHealthCheck()
         startRcStatusMonitor()
+        startOrientationMonitor()
 
         val bindHost = "0.0.0.0"
 
@@ -1234,6 +1289,7 @@ class WebServerService : Service() {
 
         ScreenCaptureService.onPipelineStateChanged = null
         stopHealthCheck()
+        stopOrientationMonitor()
         rcStatusRunnable?.let { mainHandler.removeCallbacks(it) }
         rcStatusRunnable = null
 
@@ -1393,8 +1449,8 @@ class WebServerService : Service() {
                 pendingGen++
                 if (old != null) {
                     droppedFrames++
-                    needsKeyframe = true
-                    if (droppedFrames > 0 && droppedFrames % 30L == 0L) {
+                    if (droppedFrames % 30L == 0L) {
+                        needsKeyframe = true
                         FileLog.w(TAG, "Client dropped $droppedFrames frames (send too slow), requesting keyframe")
                     }
                 }
@@ -1460,7 +1516,7 @@ class WebServerService : Service() {
                         send(data)
 
                         val genAfter = synchronized(pendingLock) { pendingGen }
-                        if (genAfter > genBefore + 1) {
+                        if (genAfter > genBefore + 8) {
                             needsKeyframe = true
                         }
                     } catch (e: Exception) {
@@ -1506,6 +1562,8 @@ class WebServerService : Service() {
             FileLog.i(TAG, "WSS onOpen total=${clients.size}")
             try {
                 send("""{"type":"hello","mode":"h264"}""")
+                send(orientationMsg())
+                send("""{"type":"version","v":"$CLIENT_VERSION"}""")
                 if (waitingForPermission) {
                     send("""{"type":"need-permission"}""")
                 } else if (h264Ready) {
@@ -1600,7 +1658,7 @@ setInterval(layout,2000);
 </head><body><div id="o">checking...</div>
 <script>
 var out=[];
-function add(k,v){out.push(k+': '+v)}
+function add(k,v){out.push(k+': '+v);document.getElementById('o').textContent=out.join('\n')}
 add('UA',navigator.userAgent);
 add('isSecureContext',window.isSecureContext);
 add('url',location.href);
@@ -1609,7 +1667,10 @@ add('VideoDecoder',typeof VideoDecoder);
 add('EncodedVideoChunk',typeof EncodedVideoChunk);
 add('VideoFrame',typeof VideoFrame);
 add('canvas',!!document.createElement('canvas').getContext);
-document.getElementById('o').textContent=out.join('\n');
+if(typeof VideoDecoder!=='undefined'&&VideoDecoder.isConfigSupported){
+var cfgs=[['H264',{codec:'avc1.42E01F'}],['HEVC_hvc1',{codec:'hvc1.1.6.L123.B0'}],['HEVC_hev1',{codec:'hev1.1.6.L123.B0'}]];
+for(var ci=0;ci<cfgs.length;ci++){(function(c){try{VideoDecoder.isConfigSupported(c[1]).then(function(s){add(c[0]+'_decode',s&&s.supported)}).catch(function(e){add(c[0]+'_decode','error')})}catch(e){add(c[0]+'_decode','throw')}})(cfgs[ci]);}
+}else{add('isConfigSupported','unavailable')}
 </script></body></html>"""
 
     private val HTML_PAGE = """<!DOCTYPE html>
@@ -1684,6 +1745,8 @@ decodeInFlight=0,lastDecodeTime=0,stallCount=0,decoderResetCount=0,
 lastKeyframeTime=0,keyframeRetryTimer=null,skippedDeltaFrames=0,
 lastDecodedFrameTime=0,stallTimer=null,pendingH264Data=null,pendingH264Dropped=0,
 videoW=0,videoH=0,drawX=0,drawY=0,drawW=0,drawH=0,cssW=0,cssH=0,dpr=1,
+srcX=0,srcY=0,srcW=0,srcH=0,phoneLandscape=false,
+detX=0,detY=0,detW=0,detH=0,detValid=false,detTick=0,detSig='',detCanvas=null,detCtx=null,
 scaleMode='auto',
 effectiveMode='contain',
 pendingFrame=null,
@@ -1828,28 +1891,28 @@ ctx.fillRect(0,0,vw,vh);
 }
 return;
 }
-var viewLandscape=vw>=vh;
-var videoLandscape=videoW>videoH;
 var effective;
 if(scaleMode==='auto'){
-effective=(viewLandscape&&videoLandscape)?'cover':'contain';
+var farea=videoW*videoH;
+if(detValid&&detW>16&&detH>16&&(detW*detH)<0.85*farea){
+srcX=detX;srcY=detY;srcW=detW;srcH=detH;
+effective='cover';
+}else{
+srcX=0;srcY=0;srcW=videoW;srcH=videoH;
+effective='contain';
+}
 }else{
 effective=scaleMode;
+srcX=0;srcY=0;srcW=videoW;srcH=videoH;
 }
 effectiveMode=effective;
-var scale;
-if(effective==='cover'){
-scale=Math.max(vw/videoW,vh/videoH);
-drawW=Math.round(videoW*scale);
-drawH=Math.round(videoH*scale);
-drawX=Math.round((vw-drawW)/2);
-drawY=Math.round((vh-drawH)/2);
-}else if(effective==='stretch'){
+var sw=srcW||videoW,sh=srcH||videoH;
+if(effective==='stretch'){
 drawW=vw;drawH=vh;drawX=0;drawY=0;
 }else{
-scale=Math.min(vw/videoW,vh/videoH);
-drawW=Math.round(videoW*scale);
-drawH=Math.round(videoH*scale);
+var scale=(effective==='cover')?Math.max(vw/sw,vh/sh):Math.min(vw/sw,vh/sh);
+drawW=Math.round(sw*scale);
+drawH=Math.round(sh*scale);
 drawX=Math.round((vw-drawW)/2);
 drawY=Math.round((vh-drawH)/2);
 }
@@ -1858,6 +1921,32 @@ ctx.fillRect(0,0,vw,vh);
 if(hasRenderedFrame&&lastFrameCanvas){
 try{ctx.drawImage(lastFrameCanvas,drawX,drawY,drawW,drawH)}catch(e){}
 }
+}
+
+function detectContent(frame,fw,fh){
+try{
+var SW=32;
+var SH=Math.max(8,Math.round(SW*fh/fw));
+if(!detCanvas){detCanvas=document.createElement('canvas');detCtx=detCanvas.getContext('2d',{willReadFrequently:true});}
+if(!detCtx)return false;
+if(detCanvas.width!==SW||detCanvas.height!==SH){detCanvas.width=SW;detCanvas.height=SH;}
+detCtx.drawImage(frame,0,0,SW,SH);
+var d=detCtx.getImageData(0,0,SW,SH).data;
+var TH=16;
+function rowBlack(y){var o=y*SW*4;for(var x=0;x<SW;x++){var i=o+x*4;if(d[i]>TH||d[i+1]>TH||d[i+2]>TH)return false;}return true;}
+function colBlack(x){for(var y=0;y<SH;y++){var i=(y*SW+x)*4;if(d[i]>TH||d[i+1]>TH||d[i+2]>TH)return false;}return true;}
+var top=0;while(top<SH-2&&rowBlack(top))top++;
+var bot=SH-1;while(bot>top+1&&rowBlack(bot))bot--;
+var left=0;while(left<SW-2&&colBlack(left))left++;
+var right=SW-1;while(right>left+1&&colBlack(right))right--;
+var nx=Math.round(left*fw/SW),ny=Math.round(top*fh/SH);
+var nw=Math.round((right-left+1)*fw/SW),nh=Math.round((bot-top+1)*fh/SH);
+if(nw<16||nh<16){detValid=true;return false}
+var sig=nx+','+ny+','+nw+','+nh;
+if(sig!==detSig){detSig=sig;detX=nx;detY=ny;detW=nw;detH=nh;detValid=true;return true;}
+detValid=true;
+return false;
+}catch(e){return false}
 }
 
 function scheduleReconnect(ms){
@@ -1954,16 +2043,20 @@ try{
 var fw=frame.displayWidth||frame.codedWidth||videoW;
 var fh=frame.displayHeight||frame.codedHeight||videoH;
 if(fw&&fh&&(videoW!==fw||videoH!==fh)){
-videoW=fw;videoH=fh;
+videoW=fw;videoH=fh;detValid=false;detSig='';detTick=0;
 resizeCanvas();
 }
 if(!cssW||!cssH)resizeCanvas();
+detTick++;
+if(detTick>=8&&videoW&&videoH){detTick=0;if(detectContent(frame,videoW,videoH))resizeCanvas();}
 if(videoW&&videoH){
 var cw=cssW||canvas.clientWidth||(canvas.width/dpr)||1920;
 var ch=cssH||canvas.clientHeight||(canvas.height/dpr)||1080;
 ctx.fillStyle='#000';
 ctx.fillRect(0,0,cw,ch);
-if(drawW&&drawH){
+if(drawW&&drawH&&srcW&&srcH){
+ctx.drawImage(frame,srcX,srcY,srcW,srcH,drawX,drawY,drawW,drawH);
+}else if(drawW&&drawH){
 ctx.drawImage(frame,drawX,drawY,drawW,drawH);
 }else{
 ctx.drawImage(frame,0,0,cw,ch);
@@ -2012,11 +2105,11 @@ skippedDeltaFrames=0;
 }else{
 if(pendingH264Data&&!isKeyFramePacket(pendingH264Data)){
 pendingH264Dropped++;
-if(pendingH264Dropped>=3){pendingH264Dropped=0;needKeyframe=true;requestKeyframe()}
+if(pendingH264Dropped>=45){pendingH264Dropped=0;needKeyframe=true;requestKeyframe()}
 }
 pendingH264Data=data;
 }
-if(decodeInFlight<2){
+if(decodeInFlight<3){
 var d=pendingH264Data;pendingH264Data=null;
 if(d)feedDecoder(d);
 }
@@ -2071,6 +2164,7 @@ needKeyframe=true;
 hasRenderedFrame=false;
 waitingForPermission=false;
 videoW=0;videoH=0;drawW=0;drawH=0;
+detValid=false;detSig='';detTick=0;
 lastDecodedFrameTime=0;
 decodeInFlight=0;stallCount=0;
 resizeCanvas();
@@ -2102,6 +2196,17 @@ try{
 var m=JSON.parse(e.data);
 if(m.type==='hello'){
 wsSend(JSON.stringify({type:'start'}));
+}else if(m.type==='orientation'){
+var ls=!!m.landscape;
+if(ls!==phoneLandscape){phoneLandscape=ls;resizeCanvas();}
+}else if(m.type==='version'){
+try{
+var cur=null;try{cur=localStorage.getItem('tc_ver')}catch(er){}
+if(m.v&&cur!==m.v){
+try{localStorage.setItem('tc_ver',m.v)}catch(er){return}
+location.reload();
+}
+}catch(er){}
 }else if(m.type==='ready'){
 if(keyframeRetryTimer){clearTimeout(keyframeRetryTimer);keyframeRetryTimer=null}
 if(m.codec)codec=m.codec;
@@ -2171,7 +2276,7 @@ var now=Date.now();
 if(statsLastT>0){
 var dt=(now-statsLastT)/1000;
 currentFps=Math.round(frameCount/dt);
-statEl.textContent=currentFps+' fps '+(videoW||0)+'x'+(videoH||0);
+statEl.textContent=currentFps+' fps '+(videoW||0)+'x'+(videoH||0)+(phoneLandscape?' L':' P');
 }
 frameCount=0;statsLastT=now;
 },1000);
@@ -2180,23 +2285,18 @@ stallTimer=setInterval(function(){
 if(!decoderReady||!ws||ws.readyState!==1)return;
 var now=performance.now();
 var stalled=false;
-if(lastDecodedFrameTime>0&&now-lastDecodedFrameTime>500){
-stalled=true;
-}
-if(!stalled&&decodeInFlight>1&&lastDecodeTime>0&&now-lastDecodeTime>300){
+if(decodeInFlight>0&&lastDecodeTime>0&&now-lastDecodeTime>2500){
 stalled=true;
 }
 if(stalled){
-if(!needKeyframe){
-needKeyframe=true;
 stallCount++;
-statEl.textContent='恢复中...';
-requestKeyframe();
-}
-if(stallCount>=1){
+if(stallCount>=2){
+stallCount=0;
 pendingH264Data=null;
 resetDecoder();
 }
+}else{
+stallCount=0;
 }
 },200);
 }
@@ -2227,35 +2327,13 @@ window.addEventListener('beforeunload',function(){killed=true});
 
 function sndPoint(type,clientX,clientY){
 if(!ws||ws.readyState!==1||!videoW||!videoH)return;
+if(!drawW||!drawH)return;
 var r=canvas.getBoundingClientRect();
-var vW=videoW,vH=videoH;
-var canvasRatio=vW/vH;
-var displayRatio=r.width/r.height;
-var sx,sy,ox,oy,aW,aH;
-if(effectiveMode==='cover'){
-if(displayRatio>canvasRatio){
-aW=r.width;aH=aW/canvasRatio;
-ox=r.left;oy=r.top+(r.height-aH)/2;
-}else{
-aH=r.height;aW=aH*canvasRatio;
-ox=r.left+(r.width-aW)/2;oy=r.top;
-}
-}else if(effectiveMode==='stretch'){
-aW=r.width;aH=r.height;ox=r.left;oy=r.top;
-}else{
-if(displayRatio>canvasRatio){
-aH=r.height;aW=aH*canvasRatio;
-ox=r.left+(r.width-aW)/2;oy=r.top;
-}else{
-aW=r.width;aH=aW/canvasRatio;
-ox=r.left;oy=r.top+(r.height-aH)/2;
-}
-}
-var relX=clientX-ox,relY=clientY-oy;
-if(relX<-5||relX>aW+5||relY<-5||relY>aH+5)return;
-if(relX<0)relX=0;if(relX>aW)relX=aW;if(relY<0)relY=0;if(relY>aH)relY=aH;
-sx=vW/aW;sy=vH/aH;
-var px=relX*sx,py=relY*sy;
+var lx=clientX-r.left-drawX,ly=clientY-r.top-drawY;
+if(lx<-5||lx>drawW+5||ly<-5||ly>drawH+5)return;
+if(lx<0)lx=0;if(lx>drawW)lx=drawW;if(ly<0)ly=0;if(ly>drawH)ly=drawH;
+var px=(srcX||0)+lx*((srcW||videoW)/drawW);
+var py=(srcY||0)+ly*((srcH||videoH)/drawH);
 wsSend(JSON.stringify({type:'touch',payload:{type:type,x:px,y:py}}))
 }
 function sndTouch(type,touches){
@@ -2281,8 +2359,8 @@ document.getElementById('backbtn').addEventListener('click',function(){sndKey('b
 document.getElementById('homebtn').addEventListener('click',function(){sndKey('home')});
 document.getElementById('recentsbtn').addEventListener('click',function(){sndKey('recents')});
 
-var modeNames={auto:'自动',cover:'填充',contain:'适应',stretch:'拉伸'};
-var modeOrder=['auto','cover','contain','stretch'];
+var modeNames={auto:'自动',cover:'填充',contain:'适应'};
+var modeOrder=['auto','cover','contain'];
 var modeBtn=document.getElementById('modebtn');
 function updateModeBtn(){
 modeBtn.textContent=modeNames[scaleMode]||'自动';

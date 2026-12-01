@@ -80,3 +80,10 @@ local.properties
 /github_check.txt
 /install_git*.*
 /check_repo*.*
+
+# Session temp files
+/tc_log*.txt
+/adb_*.txt
+/*_out.txt
+/jdk_find.txt
+/commit_msg.txt

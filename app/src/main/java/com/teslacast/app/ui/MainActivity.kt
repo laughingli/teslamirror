@@ -59,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingResultData: Intent? = null
     private var useVpnMode: Boolean = false
     private var autoResumeRequested = false
+    private var projectionRequestInFlight = false
 
     private fun isIpUrl(url: String): Boolean {
         val host = url.removePrefix("https://").removePrefix("http://").substringBefore(":").substringBefore("/")
@@ -78,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private val mediaProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        projectionRequestInFlight = false
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             Log.i(TAG, "MediaProjection permission granted")
             pendingResultCode = result.resultCode
@@ -230,9 +232,9 @@ class MainActivity : AppCompatActivity() {
         binding.toggleResolution.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (isChecked) {
                 castConfig = when (checkedId) {
-                    R.id.btn480p -> castConfig.copy(width = 854, height = 480, fps = 30, bitrate = 4_000_000)
-                    R.id.btn720p -> castConfig.copy(width = 1280, height = 720, fps = 60, bitrate = 8_000_000)
-                    R.id.btn1080p -> castConfig.copy(width = 1920, height = 1080, fps = 60, bitrate = 14_000_000)
+                    R.id.btn480p -> castConfig.copy(width = 854, height = 480, fps = 30, bitrate = 3_000_000)
+                    R.id.btn720p -> castConfig.copy(width = 1280, height = 720, fps = 60, bitrate = 6_000_000)
+                    R.id.btn1080p -> castConfig.copy(width = 1920, height = 1080, fps = 60, bitrate = 12_000_000)
                     R.id.btnNative -> castConfig.copy(width = 0, height = 0, fps = 0, bitrate = 0)
                     else -> castConfig
                 }
@@ -475,16 +477,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestScreenCapture() {
-        val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val intent: Intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            buildProjectionIntentApi34(projectionManager)
-        } else {
-            if (castConfig.castMode == CastMode.SINGLE_APP) {
-                Toast.makeText(this, "单应用投屏需要 Android 14 及以上，本次将使用整屏投屏", Toast.LENGTH_LONG).show()
+        if (projectionRequestInFlight) return
+        projectionRequestInFlight = true
+        try {
+            val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val intent: Intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                buildProjectionIntentApi34(projectionManager)
+            } else {
+                if (castConfig.castMode == CastMode.SINGLE_APP) {
+                    Toast.makeText(this, "单应用投屏需要 Android 14 及以上，本次将使用整屏投屏", Toast.LENGTH_LONG).show()
+                }
+                projectionManager.createScreenCaptureIntent()
             }
-            projectionManager.createScreenCaptureIntent()
+            mediaProjectionLauncher.launch(intent)
+        } catch (e: Exception) {
+            Log.e(TAG, "requestScreenCapture failed", e)
+            projectionRequestInFlight = false
+            Toast.makeText(this, "无法启动屏幕录制授权，请重试", Toast.LENGTH_SHORT).show()
+            updateStatus(CastStatus.IDLE)
         }
-        mediaProjectionLauncher.launch(intent)
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -647,6 +658,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleAutoResume() {
+        autoResumeRequested = false
         if (WebServerService.isRunning()) {
             FileLog.i(TAG, "handleAutoResume: requesting fresh MediaProjection permission")
             val savedCfg = CastPrefs.getConfig(this)

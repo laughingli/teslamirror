@@ -307,8 +307,11 @@ internal class GlFramePacer(
                                     try { surfTex.updateTexImage() } catch (_: Exception) {}
                                     surfTex.getTransformMatrix(texMatrix)
                                     val ptsNs = surfTex.timestamp
+                                    val tooSoon = lastSwapNs != 0L && (nowNs - lastSwapNs) < (frameIntervalNs - 1_000_000L)
 
-                                    if (lastSwapNs != 0L && ptsNs != 0L && (nowNs - ptsNs) > 500_000_000L) {
+                                    if (tooSoon) {
+                                        droppedFrames++
+                                    } else if (lastSwapNs != 0L && ptsNs != 0L && (nowNs - ptsNs) > 500_000_000L) {
                                         droppedFrames++
                                     } else {
                                         if (!haveFirstFrame) {
