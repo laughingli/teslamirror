@@ -21,6 +21,7 @@ import com.teslacast.app.R
 import com.teslacast.app.cast.ScreenCaptureService
 import com.teslacast.app.control.RemoteControlAccessibilityService
 import com.teslacast.app.model.CastConfig
+import com.teslacast.app.shizuku.ShizukuManager
 import com.teslacast.app.ui.MainActivity
 import com.teslacast.app.util.CastPrefs
 import com.teslacast.app.util.CloudflaredManager
@@ -68,7 +69,7 @@ class WebServerService : Service() {
         const val EXTRA_CONFIG = "cast_config"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
-        private const val CLIENT_VERSION = "1.34.2"
+        private const val CLIENT_VERSION = "1.34.4"
 
         private const val NOTIFICATION_ID = 1002
         private const val PERMISSION_REQUEST_RC = 1001
@@ -109,7 +110,8 @@ class WebServerService : Service() {
     @Volatile private var lastLandscapeOrientation: Boolean? = null
 
     private fun isRcActive(): Boolean {
-        return config.enableRemoteControl && RemoteControlAccessibilityService.isServiceEnabled()
+        return config.enableRemoteControl &&
+            (RemoteControlAccessibilityService.isServiceEnabled() || ShizukuManager.isReady())
     }
 
     private fun buildReadyMsg(): String = buildReadyMsgFor(0)
@@ -195,17 +197,16 @@ class WebServerService : Service() {
         val r = object : Runnable {
             override fun run() {
                 if (!isRunning.get()) return
+                val rcAlive = RemoteControlAccessibilityService.isServiceEnabled() || ShizukuManager.isReady()
                 if (::config.isInitialized && config.enableRemoteControl) {
-                    val rcAlive = RemoteControlAccessibilityService.isServiceEnabled()
                     if (!rcAlive) {
-                        FileLog.w(TAG, "RC status monitor: service not alive, disabling rc")
+                        FileLog.w(TAG, "RC status monitor: not alive, disabling rc")
                         config = config.copy(enableRemoteControl = false)
                         broadcastReadyMsg()
                     }
                 } else if (::config.isInitialized && !config.enableRemoteControl) {
-                    val rcAlive = RemoteControlAccessibilityService.isServiceEnabled()
                     if (rcAlive) {
-                        FileLog.i(TAG, "RC status monitor: service is alive, enabling rc")
+                        FileLog.i(TAG, "RC status monitor: alive, enabling rc")
                         config = config.copy(enableRemoteControl = true)
                         broadcastReadyMsg()
                     }
@@ -1117,9 +1118,9 @@ class WebServerService : Service() {
                         val payload = msg["payload"] as? Map<String, Any>
                         if (payload != null) {
                             val type = payload["type"] as? String
-                            val x = (payload["x"] as? Number)?.toFloat()
-                            val y = (payload["y"] as? Number)?.toFloat()
-                            if (type != null && x != null && y != null) handleTouch(type, x, y)
+                            val nx = (payload["nx"] as? Number)?.toFloat()
+                            val ny = (payload["ny"] as? Number)?.toFloat()
+                            if (type != null && nx != null && ny != null) handleTouch(type, nx, ny)
                         }
                     }
                 }
@@ -1128,9 +1129,9 @@ class WebServerService : Service() {
                         @Suppress("UNCHECKED_CAST")
                         val payload = msg["payload"] as? Map<String, Any>
                         if (payload != null) {
-                            val x = (payload["x"] as? Number)?.toFloat()
-                            val y = (payload["y"] as? Number)?.toFloat()
-                            if (x != null && y != null) handleTap(x, y)
+                            val nx = (payload["nx"] as? Number)?.toFloat()
+                            val ny = (payload["ny"] as? Number)?.toFloat()
+                            if (nx != null && ny != null) handleTap(nx, ny)
                         }
                     }
                 }
@@ -1139,10 +1140,10 @@ class WebServerService : Service() {
                         @Suppress("UNCHECKED_CAST")
                         val payload = msg["payload"] as? Map<String, Any>
                         if (payload != null) {
-                            val x1 = (payload["x1"] as? Number)?.toFloat()
-                            val y1 = (payload["y1"] as? Number)?.toFloat()
-                            val x2 = (payload["x2"] as? Number)?.toFloat()
-                            val y2 = (payload["y2"] as? Number)?.toFloat()
+                            val x1 = (payload["nx1"] as? Number)?.toFloat()
+                            val y1 = (payload["ny1"] as? Number)?.toFloat()
+                            val x2 = (payload["nx2"] as? Number)?.toFloat()
+                            val y2 = (payload["ny2"] as? Number)?.toFloat()
                             val dur = (payload["duration"] as? Number)?.toLong() ?: 300L
                             if (x1 != null && y1 != null && x2 != null && y2 != null) handleSwipe(x1, y1, x2, y2, dur)
                         }
@@ -1165,86 +1166,110 @@ class WebServerService : Service() {
         }
     }
 
-    private fun getScreenCoordScale(): Pair<Float, Float> {
+    private fun getScreenPhysicalSize(): Pair<Float, Float> {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val display = wm.defaultDisplay
-        var physW = 0
-        var physH = 0
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val mode = display.mode
-            physW = mode.physicalWidth
-            physH = mode.physicalHeight
-        }
-        if (physW <= 0 || physH <= 0) {
-            val metrics = DisplayMetrics()
-            display.getRealMetrics(metrics)
-            physW = metrics.widthPixels
-            physH = metrics.heightPixels
-            if (display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270) {
-                physW = metrics.heightPixels
-                physH = metrics.widthPixels
+        var w = 0
+        var h = 0
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val b = wm.currentWindowMetrics.bounds
+                w = b.width(); h = b.height()
             }
+        } catch (_: Exception) {}
+        if (w <= 0 || h <= 0) {
+            val p = android.graphics.Point()
+            @Suppress("DEPRECATION")
+            display.getSize(p)
+            w = p.x; h = p.y
         }
-        val scaleX = physW.toFloat() / config.width
-        val scaleY = physH.toFloat() / config.height
-        return Pair(scaleX, scaleY)
+        val realMetrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        display.getRealMetrics(realMetrics)
+        val landscape = display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270
+        if (landscape && w < h) {
+            val t = w; w = h; h = t
+        } else if (!landscape && w > h) {
+            val t = w; w = h; h = t
+        }
+        FileLog.i(TAG, "screen logical=${w}x${h} real=${realMetrics.widthPixels}x${realMetrics.heightPixels} rot=${display.rotation}")
+        return Pair(w.toFloat(), h.toFloat())
     }
 
-    private fun handleTouch(type: String, x: Float, y: Float) {
-        val (scaleX, scaleY) = getScreenCoordScale()
-        val realX = x * scaleX
-        val realY = y * scaleY
-        FileLog.i(TAG, "touch: $type ($x,$y) -> ($realX,$realY) scale=$scaleX,$scaleY")
+    private fun handleTouch(type: String, nx: Float, ny: Float) {
+        val (physW, physH) = getScreenPhysicalSize()
+        val realX = nx * physW
+        val realY = ny * physH
+        FileLog.i(TAG, "touch: $type n=($nx,$ny) -> ($realX,$realY) screen=$physW,$physH")
 
         val svc = RemoteControlAccessibilityService.instance
-        if (svc == null) {
-            FileLog.w(TAG, "touch: AccessibilityService is null (not enabled)")
-            return
-        }
-        when (type) {
-            "DOWN" -> svc.dispatchTouchDown(realX, realY)
-            "MOVE" -> svc.dispatchTouchMove(realX, realY)
-            "UP" -> svc.dispatchTouchUp(realX, realY)
+        if (svc != null) {
+            when (type) {
+                "DOWN" -> svc.dispatchTouchDown(realX, realY)
+                "MOVE" -> svc.dispatchTouchMove(realX, realY)
+                "UP" -> svc.dispatchTouchUp(realX, realY)
+            }
+        } else if (ShizukuManager.isReady()) {
+            val action = when (type) {
+                "DOWN" -> 0
+                "MOVE" -> 1
+                else -> 2
+            }
+            ShizukuManager.injectTouch(0, realX, realY, action)
+        } else {
+            FileLog.w(TAG, "touch: no a11y service and shizuku not ready")
         }
     }
 
-    private fun handleTap(x: Float, y: Float) {
-        val (scaleX, scaleY) = getScreenCoordScale()
-        val realX = x * scaleX
-        val realY = y * scaleY
-        FileLog.i(TAG, "tap: ($x,$y) -> ($realX,$realY)")
+    private fun handleTap(nx: Float, ny: Float) {
+        val (physW, physH) = getScreenPhysicalSize()
+        val realX = nx * physW
+        val realY = ny * physH
+        FileLog.i(TAG, "tap: n=($nx,$ny) -> ($realX,$realY)")
         val svc = RemoteControlAccessibilityService.instance
-        if (svc == null) {
-            FileLog.w(TAG, "tap: AccessibilityService is null (not enabled)")
-            return
+        if (svc != null) {
+            svc.performClick(realX, realY)
+        } else if (ShizukuManager.isReady()) {
+            ShizukuManager.shellNoResult("input -d 0 tap ${realX.toInt()} ${realY.toInt()}")
+        } else {
+            FileLog.w(TAG, "tap: no a11y service and shizuku not ready")
         }
-        svc.performClick(realX, realY)
     }
 
-    private fun handleSwipe(x1: Float, y1: Float, x2: Float, y2: Float, duration: Long) {
-        val (scaleX, scaleY) = getScreenCoordScale()
-        val rx1 = x1 * scaleX; val ry1 = y1 * scaleY
-        val rx2 = x2 * scaleX; val ry2 = y2 * scaleY
-        FileLog.i(TAG, "swipe: ($x1,$y1)->($x2,$y2) dur=$duration")
+    private fun handleSwipe(nx1: Float, ny1: Float, nx2: Float, ny2: Float, duration: Long) {
+        val (physW, physH) = getScreenPhysicalSize()
+        val rx1 = nx1 * physW; val ry1 = ny1 * physH
+        val rx2 = nx2 * physW; val ry2 = ny2 * physH
+        FileLog.i(TAG, "swipe: ($nx1,$ny1)->($nx2,$ny2) dur=$duration")
         val svc = RemoteControlAccessibilityService.instance
-        if (svc == null) {
-            FileLog.w(TAG, "swipe: AccessibilityService is null")
-            return
+        if (svc != null) {
+            svc.performSwipe(rx1, ry1, rx2, ry2, duration)
+        } else if (ShizukuManager.isReady()) {
+            ShizukuManager.shellNoResult("input -d 0 swipe ${rx1.toInt()} ${ry1.toInt()} ${rx2.toInt()} ${ry2.toInt()} $duration")
+        } else {
+            FileLog.w(TAG, "swipe: no a11y service and shizuku not ready")
         }
-        svc.performSwipe(rx1, ry1, rx2, ry2, duration)
     }
 
     private fun handleKey(key: String) {
         FileLog.i(TAG, "key: $key")
         val svc = RemoteControlAccessibilityService.instance
-        if (svc == null) {
-            FileLog.w(TAG, "key: AccessibilityService is null")
-            return
-        }
-        when (key) {
-            "back" -> svc.performBack()
-            "home" -> svc.performHome()
-            "recents" -> svc.performRecents()
+        if (svc != null) {
+            when (key) {
+                "back" -> svc.performBack()
+                "home" -> svc.performHome()
+                "recents" -> svc.performRecents()
+            }
+        } else if (ShizukuManager.isReady()) {
+            val keyCode = when (key) {
+                "back" -> 4
+                "home" -> 3
+                "recents" -> 187
+                else -> return
+            }
+            ShizukuManager.injectKey(keyCode)
+        } else {
+            FileLog.w(TAG, "key: no a11y service and shizuku not ready")
         }
     }
 
@@ -1893,14 +1918,8 @@ return;
 }
 var effective;
 if(scaleMode==='auto'){
-var farea=videoW*videoH;
-if(detValid&&detW>16&&detH>16&&(detW*detH)<0.85*farea){
-srcX=detX;srcY=detY;srcW=detW;srcH=detH;
-effective='cover';
-}else{
 srcX=0;srcY=0;srcW=videoW;srcH=videoH;
 effective='contain';
-}
 }else{
 effective=scaleMode;
 srcX=0;srcY=0;srcW=videoW;srcH=videoH;
@@ -2047,8 +2066,6 @@ videoW=fw;videoH=fh;detValid=false;detSig='';detTick=0;
 resizeCanvas();
 }
 if(!cssW||!cssH)resizeCanvas();
-detTick++;
-if(detTick>=8&&videoW&&videoH){detTick=0;if(detectContent(frame,videoW,videoH))resizeCanvas();}
 if(videoW&&videoH){
 var cw=cssW||canvas.clientWidth||(canvas.width/dpr)||1920;
 var ch=cssH||canvas.clientHeight||(canvas.height/dpr)||1080;
@@ -2326,15 +2343,17 @@ window.addEventListener('pagehide',function(){killed=true});
 window.addEventListener('beforeunload',function(){killed=true});
 
 function sndPoint(type,clientX,clientY){
-if(!ws||ws.readyState!==1||!videoW||!videoH)return;
-if(!drawW||!drawH)return;
+if(!ws||ws.readyState!==1)return;
+if(!drawW||!drawH||!srcW||!srcH)return;
 var r=canvas.getBoundingClientRect();
 var lx=clientX-r.left-drawX,ly=clientY-r.top-drawY;
 if(lx<-5||lx>drawW+5||ly<-5||ly>drawH+5)return;
 if(lx<0)lx=0;if(lx>drawW)lx=drawW;if(ly<0)ly=0;if(ly>drawH)ly=drawH;
-var px=(srcX||0)+lx*((srcW||videoW)/drawW);
-var py=(srcY||0)+ly*((srcH||videoH)/drawH);
-wsSend(JSON.stringify({type:'touch',payload:{type:type,x:px,y:py}}))
+var px=(srcX||0)+lx*(srcW/drawW);
+var py=(srcY||0)+ly*(srcH/drawH);
+var nx=videoW?px/videoW:0,ny=videoH?py/videoH:0;
+if(nx<0)nx=0;if(nx>1)nx=1;if(ny<0)ny=0;if(ny>1)ny=1;
+wsSend(JSON.stringify({type:'touch',payload:{type:type,nx:nx,ny:ny}}))
 }
 function sndTouch(type,touches){
 for(var i=0;i<touches.length;i++){var t=touches[i];sndPoint(type,t.clientX,t.clientY)}

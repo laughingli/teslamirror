@@ -244,10 +244,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.switchRemote.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked && !isAccessibilityServiceEnabled()) {
+            if (isChecked && !isRemoteControlAvailable()) {
                 showAccessibilityDialog()
                 binding.switchRemote.isChecked = false
             } else {
+                if (isChecked && !isAccessibilityServiceEnabled()) ShizukuManager.bind()
                 castConfig = castConfig.copy(enableRemoteControl = isChecked)
             }
         }
@@ -350,13 +351,27 @@ class MainActivity : AppCompatActivity() {
     private fun showAccessibilityDialog() {
         AlertDialog.Builder(this)
             .setTitle(R.string.accessibility_required)
-            .setMessage("远程控制功能需要开启无障碍服务，才能将车机屏幕上的触摸操作转发到手机。\n\n请在无障碍设置中找到TeslaCast并开启。")
+            .setMessage("远程控制（把车机上的触摸转发到手机）需要以下任一方式：\n\n1) 开启无障碍服务：设置→无障碍→TeslaCast 开启；\n2) 使用 Shizuku：安装并启动 Shizuku 后点下方“授权Shizuku”。\n\n提示：重装App或小米清理后台后无障碍可能被系统关闭；Shizuku 方式只需授权一次，重启手机后重新启动 Shizuku 即可。")
             .setPositiveButton(R.string.open_accessibility) { _, _ ->
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            .setNeutralButton("授权Shizuku") { _, _ ->
+                if (!ShizukuManager.isAvailable()) {
+                    Toast.makeText(this, "未检测到 Shizuku，请先安装并启动 Shizuku", Toast.LENGTH_LONG).show()
+                } else if (ShizukuManager.hasPermission()) {
+                    ShizukuManager.bind()
+                    Toast.makeText(this, "Shizuku 已授权", Toast.LENGTH_SHORT).show()
+                } else {
+                    ShizukuManager.requestPermission()
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
+
+    private fun isRemoteControlAvailable(): Boolean =
+        isAccessibilityServiceEnabled() || ShizukuManager.isReady() ||
+            (ShizukuManager.isAvailable() && ShizukuManager.hasPermission())
 
     private fun showAppSelectDialog() {
         val apps = AppListUtil.getInstalledApps(this)
@@ -402,7 +417,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (castConfig.enableRemoteControl && !isAccessibilityServiceEnabled()) {
+        if (castConfig.enableRemoteControl && !isRemoteControlAvailable()) {
             showAccessibilityDialog()
             updateStatus(CastStatus.IDLE)
             return
@@ -618,9 +633,11 @@ class MainActivity : AppCompatActivity() {
             autoResumeRequested = false
             handleAutoResume()
         }
-        if (binding.switchRemote.isChecked && !isAccessibilityServiceEnabled()) {
+        if (binding.switchRemote.isChecked && !isRemoteControlAvailable()) {
             binding.switchRemote.isChecked = false
             castConfig = castConfig.copy(enableRemoteControl = false)
+        } else if (binding.switchRemote.isChecked) {
+            ShizukuManager.bind()
         }
     }
 

@@ -27,20 +27,9 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val isDragging = AtomicBoolean(false)
     private val downPoint = PointF()
-    private val lastPoint = PointF()
     private var downTime = 0L
-    private var currentStroke: GestureDescription.StrokeDescription? = null
-    private var currentGesture: GestureDescription? = null
-    private var pendingDown = false
 
-    private val clickTimeout = 120L
-    private val dragThreshold = 10f
-
-    private val executeClickRunnable = Runnable {
-        if (!pendingDown) return@Runnable
-        pendingDown = false
-        performClickAt(downPoint.x, downPoint.y)
-    }
+    private val dragThreshold = 12f
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -79,13 +68,9 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
     fun dispatchTouchDown(x: Float, y: Float) {
         mainHandler.post {
-            cancelCurrentGesture()
-            pendingDown = true
             isDragging.set(false)
             downPoint.set(x, y)
-            lastPoint.set(x, y)
             downTime = System.currentTimeMillis()
-            mainHandler.postDelayed(executeClickRunnable, clickTimeout)
         }
     }
 
@@ -94,34 +79,19 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             val dx = x - downPoint.x
             val dy = y - downPoint.y
             val dist = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
-
-            if (pendingDown && dist > dragThreshold) {
-                mainHandler.removeCallbacks(executeClickRunnable)
-                pendingDown = false
-                isDragging.set(true)
-                startDrag(downPoint.x, downPoint.y)
-            }
-
-            if (isDragging.get()) {
-                lastPoint.set(x, y)
-                continueDrag(x, y)
-            }
+            if (dist > dragThreshold) isDragging.set(true)
         }
     }
 
     fun dispatchTouchUp(x: Float, y: Float) {
         mainHandler.post {
-            mainHandler.removeCallbacks(executeClickRunnable)
-
-            if (pendingDown) {
-                pendingDown = false
-                performClickAt(x, y)
-                return@post
-            }
-
             if (isDragging.get()) {
                 isDragging.set(false)
-                endDrag(x, y)
+                val dur = (System.currentTimeMillis() - downTime).coerceIn(100L, 1200L)
+                FileLog.i(TAG, "drag -> swipe (${downPoint.x},${downPoint.y})->($x,$y) dur=$dur")
+                performSwipe(downPoint.x, downPoint.y, x, y, dur)
+            } else {
+                performClickAt(x, y)
             }
         }
     }
@@ -154,87 +124,8 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun startDrag(x: Float, y: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            FileLog.w(TAG, "startDrag: SDK < N")
-            return
-        }
-        try {
-            val path = Path().apply {
-                moveTo(x, y)
-                lineTo(x + 1f, y)
-            }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 50L, true)
-            currentStroke = stroke
-            currentGesture = GestureDescription.Builder().addStroke(stroke).build()
-            val ok = dispatchGesture(currentGesture!!, null, null)
-            FileLog.i(TAG, "startDrag at ($x,$y) dispatch=$ok")
-        } catch (e: Exception) {
-            FileLog.e(TAG, "startDrag error: ${e.message}", e)
-        }
-    }
-
-    private fun continueDrag(x: Float, y: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val stroke = currentStroke ?: return
-        try {
-            val path = Path().apply {
-                moveTo(x, y)
-                lineTo(x + 1f, y)
-            }
-            val newStroke = stroke.continueStroke(path, 0L, 50L, true)
-            currentStroke = newStroke
-        } catch (e: Exception) {
-            FileLog.e(TAG, "continueDrag error: ${e.message}", e)
-        }
-    }
-
-    private fun endDrag(x: Float, y: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                try {
-                    val path = Path().apply {
-                        moveTo(downPoint.x, downPoint.y)
-                        lineTo(x, y)
-                    }
-                    val duration = (System.currentTimeMillis() - downTime).coerceAtLeast(50L).coerceAtMost(2000L)
-                    val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
-                    val gesture = GestureDescription.Builder().addStroke(stroke).build()
-                    dispatchGesture(gesture, null, null)
-                } catch (e: Exception) {
-                    FileLog.e(TAG, "endDrag(fallback) error: ${e.message}", e)
-                }
-            }
-            currentStroke = null
-            currentGesture = null
-            return
-        }
-        val stroke = currentStroke
-        if (stroke == null) {
-            FileLog.w(TAG, "endDrag: no currentStroke")
-            currentGesture = null
-            return
-        }
-        try {
-            val path = Path().apply {
-                moveTo(x, y)
-                lineTo(x + 1f, y)
-            }
-            stroke.continueStroke(path, 0L, 30L, false)
-            FileLog.i(TAG, "endDrag at ($x,$y)")
-        } catch (e: Exception) {
-            FileLog.e(TAG, "endDrag error: ${e.message}", e)
-        }
-        currentStroke = null
-        currentGesture = null
-    }
-
     private fun cancelCurrentGesture() {
-        mainHandler.removeCallbacks(executeClickRunnable)
-        pendingDown = false
         isDragging.set(false)
-        currentStroke = null
-        currentGesture = null
     }
 
     fun performClick(x: Float, y: Float) {
